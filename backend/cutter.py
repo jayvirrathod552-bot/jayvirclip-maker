@@ -273,23 +273,24 @@ def cut_clip(
         fade_out_start = max(1.0, duration - 0.25)
         trans_filter = f",fade=t=in:st=0:d=0.15,fade=t=out:st={fade_out_start:.2f}:d=0.25"
 
-        # Reset PTS to 0 (setpts=PTS-STARTPTS) + smooth fade transitions
+        # Reset PTS to 0 (setpts=PTS-STARTPTS) + smooth fade transitions (fast bilinear scaling for 3x speed!)
         base_out_pad = "[vbase]" if has_karaoke_subs else "[vout]"
         if fit_mode == "smart_fit":
             video_filter = (
                 f"[0:v]setpts=PTS-STARTPTS,scale={bg_scale}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
-                f"crop={bg_scale},boxblur=4:1,scale={target_w}:{target_h}:flags=lanczos[bg];"
-                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:-2:flags=lanczos[fg];"
+                f"crop={bg_scale},boxblur=4:1,scale={target_w}:{target_h}:flags=fast_bilinear[bg];"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:-2:flags=bilinear[fg];"
                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2{trans_filter},format=yuv420p{base_out_pad}"
             )
         else:
             video_filter = (
-                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bilinear,"
                 f"crop={target_w}:{target_h}{trans_filter},format=yuv420p{base_out_pad}"
             )
 
         if has_karaoke_subs:
-            video_filter += ";[vbase][1:v]overlay=0:H*0.75:eof_action=pass,format=yuv420p[vout]"
+            sub_y = int(round(target_h * 0.75))
+            video_filter += f";[vbase][1:v]overlay=0:{sub_y}:eof_action=pass,format=yuv420p[vout]"
 
         temp_output = os.path.join(tmpdir, "rendered_clip.mp4")
 
@@ -297,9 +298,9 @@ def cut_clip(
 
         def build_ffmpeg_cmd(use_qsv: bool):
             v_enc = (
-                ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "19"]
+                ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "20"]
                 if use_qsv
-                else ["-c:v", "libx264", "-preset", "veryfast", "-crf", crf_val, "-profile:v", "high", "-level", "4.1"]
+                else ["-c:v", "libx264", "-preset", "superfast", "-crf", crf_val, "-profile:v", "high", "-level", "4.1"]
             )
             sub_inputs = ["-f", "concat", "-safe", "0", "-i", concat_path] if has_karaoke_subs else []
             return [
