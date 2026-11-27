@@ -601,36 +601,47 @@ export async function POST(req: Request) {
         });
       }
 
-      // STEP B: Score Sentences for Virality Density & Emotional Spikes
+      // STEP B: Score Sentences for True Virality Density, Pacing & Emotional Spikes
       sentences.forEach((s) => {
-        let score = 55;
+        let score = 48;
         const lower = s.text.toLowerCase();
+        const wordsCount = s.text.split(/\s+/).filter(Boolean).length;
+        const wps = s.duration > 0.3 ? wordsCount / s.duration : 1.5;
 
-        // Intro / Greeting penalty
+        // Intro / Greeting / Sponsor penalty
         for (const intro of INTRO_OUTRO_PENALTY_TRIGGERS) {
           if (lower.includes(intro)) {
-            score -= 40;
+            score -= 35;
           }
+        }
+        if (/(subscribe|like karo|bell icon|sponsor|link in description|check out|promo code|channel ko)/i.test(lower)) {
+          score -= 35;
         }
 
         // Outro penalty if in last 25 seconds
         if (totalDurationSec > 75 && s.start > totalDurationSec - 25) {
-          score -= 30;
+          score -= 28;
         }
 
-        // Viral keywords boost (specs, numbers, speeds, prices, thrills)
+        // Viral keywords boost (specs, numbers, speeds, prices, thrills, Hindi/Hinglish hooks)
         let matched = 0;
         for (const kw of HIGH_IMPACT_VIRAL_TRIGGERS) {
           if (lower.includes(kw)) {
             matched++;
           }
         }
-        score += Math.min(35, matched * 8);
+        score += Math.min(36, matched * 9);
 
-        // Curiosity or strong question opener
-        if (s.text.includes("?") || lower.startsWith("why") || lower.startsWith("kya") || lower.startsWith("kaise") || lower.startsWith("ye dekho")) {
-          score += 8;
+        // Numbers, money, high-energy exclamations & questions
+        if (/\d+/.test(s.text)) score += 6;
+        if (s.text.includes("!")) score += 6;
+        if (s.text.includes("?") || /^(why|what|how|wait|omg|bro|kya|kaise|ye dekho|dekh|bhai|arey)/i.test(lower)) {
+          score += 9;
         }
+
+        // Fast high-retention speech pacing boost vs dead-air penalty
+        if (wps >= 2.3) score += 8;
+        else if (wps < 1.0) score -= 10;
 
         s.score = Math.max(10, Math.min(99, score));
       });
@@ -725,19 +736,25 @@ export async function POST(req: Request) {
 
         // Accept substantial human story clips (minimum 20s, up to maxTargetSec + 10s)
         if (duration >= Math.min(20, minTargetSec)) {
-          // Average virality score of sentences in this scene
+          // True peak-weighted virality score (50% average + 50% peak spike + opening hook bonus)
           let sumScore = 0;
+          let maxSpike = 0;
           for (let j = startIdx; j < endIdx; j++) {
             sumScore += sentences[j].score;
+            if (sentences[j].score > maxSpike) maxSpike = sentences[j].score;
           }
-          const avgScore = Math.round(sumScore / Math.max(1, endIdx - startIdx));
-          const topicScore = Math.min(99, Math.max(82, avgScore + 6));
+          const avgScore = sumScore / Math.max(1, endIdx - startIdx);
+          const openingHookScore = sentences[startIdx].score;
+          const hookBonus = openingHookScore >= 70 ? 6 : (openingHookScore < 45 ? -8 : 0);
+          const trueTopicScore = Math.min(99, Math.max(20, Math.round(avgScore * 0.5 + maxSpike * 0.5 + hookBonus)));
 
-          // Clean hook from opening sentence
-          const firstSentence = sentences[startIdx].text.trim();
-          const hookText = firstSentence.length > 8 && firstSentence.length < 80 
-            ? firstSentence 
-            : `${firstSentence.substring(0, 55)}...`;
+          // Clean hook from opening sentence (prefer strongest hook sentence in first 2 lines)
+          const opener = (endIdx - startIdx > 1 && sentences[startIdx + 1].score > sentences[startIdx].score + 12)
+            ? sentences[startIdx + 1].text.trim()
+            : sentences[startIdx].text.trim();
+          const hookText = opener.length > 8 && opener.length < 80
+            ? opener
+            : `${opener.substring(0, 55)}...`;
 
           candidateTopics.push({
             startSeconds: Math.floor(startSec),
@@ -745,7 +762,7 @@ export async function POST(req: Request) {
             durationSeconds: Math.round(duration),
             fullText: accumulatedText,
             hook: hookText,
-            score: topicScore,
+            score: trueTopicScore,
             items: accumulatedItems
           });
         }
@@ -754,19 +771,21 @@ export async function POST(req: Request) {
         currIdx = endIdx;
       }
 
-      // Top Viral Moments Selection:
-      // If user requested specific number of clips (e.g. 3, 5, 10), pick the HIGHEST SCORING
-      // peak moments across the entire video, rather than blind sequential slices!
-      let selectedTopics: CandidateTopic[] = [];
-      if (isAllClips || candidateTopics.length <= requestedCount) {
-        selectedTopics = [...candidateTopics];
-      } else {
-        // Sort by virality score descending to extract the true BEST MOMENTS!
-        const rankedByVirality = [...candidateTopics].sort((a, b) => b.score - a.score);
-        selectedTopics = rankedByVirality.slice(0, requestedCount);
-      }
+      // STRICT MOST-VIRAL CLIP SELECTION:
+      // Keep ONLY genuine high-virality peak moments (no boring/filler clips!)
+      const rankedByVirality = [...candidateTopics].sort((a, b) => b.score - a.score);
+      const VIRAL_MIN_THRESHOLD = 68;
+      const onlyTrulyViral = rankedByVirality.filter((c) => c.score >= VIRAL_MIN_THRESHOLD);
 
-      // Sort chosen best moments chronologically so viewer can watch in timeline order
+      // If video has genuine viral peaks, use ONLY those; otherwise keep top 2 peaks max
+      const viralPool = onlyTrulyViral.length > 0
+        ? onlyTrulyViral
+        : rankedByVirality.slice(0, Math.min(2, rankedByVirality.length));
+
+      const maxLimit = isAllClips ? Math.min(8, viralPool.length) : requestedCount;
+      let selectedTopics: CandidateTopic[] = viralPool.slice(0, maxLimit);
+
+      // Sort chosen most-viral moments chronologically
       selectedTopics.sort((a, b) => a.startSeconds - b.startSeconds);
 
       // Build output clips with word-by-word timed subtitles
