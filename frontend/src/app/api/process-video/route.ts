@@ -772,18 +772,21 @@ export async function POST(req: Request) {
       }
 
       // STRICT MOST-VIRAL CLIP SELECTION:
-      // Keep ONLY genuine high-virality peak moments (no boring/filler clips!)
+      // 1. If user chose a specific count (Top 3/5/7/10), ALWAYS return up to that exact count ranked by highest virality!
+      // 2. If user chose "All / Auto Viral", keep ONLY genuine high-virality peak moments (score >= 68).
       const rankedByVirality = [...candidateTopics].sort((a, b) => b.score - a.score);
-      const VIRAL_MIN_THRESHOLD = 68;
-      const onlyTrulyViral = rankedByVirality.filter((c) => c.score >= VIRAL_MIN_THRESHOLD);
+      let selectedTopics: CandidateTopic[] = [];
 
-      // If video has genuine viral peaks, use ONLY those; otherwise keep top 2 peaks max
-      const viralPool = onlyTrulyViral.length > 0
-        ? onlyTrulyViral
-        : rankedByVirality.slice(0, Math.min(2, rankedByVirality.length));
-
-      const maxLimit = isAllClips ? Math.min(8, viralPool.length) : requestedCount;
-      let selectedTopics: CandidateTopic[] = viralPool.slice(0, maxLimit);
+      if (!isAllClips) {
+        selectedTopics = rankedByVirality.slice(0, requestedCount);
+      } else {
+        const VIRAL_MIN_THRESHOLD = 68;
+        const onlyTrulyViral = rankedByVirality.filter((c) => c.score >= VIRAL_MIN_THRESHOLD);
+        const viralPool = onlyTrulyViral.length > 0
+          ? onlyTrulyViral
+          : rankedByVirality.slice(0, Math.min(2, rankedByVirality.length));
+        selectedTopics = viralPool.slice(0, Math.min(8, viralPool.length));
+      }
 
       // Sort chosen most-viral moments chronologically
       selectedTopics.sort((a, b) => a.startSeconds - b.startSeconds);
