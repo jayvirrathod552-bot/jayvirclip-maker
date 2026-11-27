@@ -235,30 +235,38 @@ def cut_clip(
         # ── STEP 2: Blazing Fast FFmpeg 9:16 Smart Fit & Quality Render (55% - 95%) ─────────
         emit_progress(60, f"Rendering 9:16 {fit_mode.replace('_', ' ').title()} ({quality.upper()})...")
 
-        # Render crisp web-style 3-word Karaoke Pill PNG overlay strip via WPF DirectWrite (perfect Hindi/English shaping!)
+        # Render crisp web-style 3-word Karaoke Pill PNG overlay strip (Windows WPF / Linux Pillow)
         has_karaoke_subs = False
         subs_dir = os.path.join(tmpdir, "karaoke_subs")
         concat_path = os.path.join(subs_dir, "subs.ffconcat")
-        ps_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "render_karaoke_subs.ps1")
-        if captions_json and os.path.exists(captions_json) and os.path.exists(ps_script):
+        backend_dir = os.path.dirname(os.path.abspath(__file__))
+        ps_script = os.path.join(backend_dir, "render_karaoke_subs.ps1")
+        py_script = os.path.join(backend_dir, "render_karaoke_subs.py")
+        if captions_json and os.path.exists(captions_json):
             try:
-                ps_res = subprocess.run(
-                    [
+                if sys.platform == "win32" and os.path.exists(ps_script):
+                    sub_cmd = [
                         "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", ps_script,
                         "-CaptionsJson", captions_json,
                         "-OutDir", subs_dir,
                         "-Width", str(target_w),
                         "-Duration", f"{duration:.3f}",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=45,
-                )
-                if ps_res.returncode == 0 and os.path.exists(concat_path):
-                    has_karaoke_subs = True
+                    ]
+                elif os.path.exists(py_script):
+                    sub_cmd = [
+                        sys.executable, py_script,
+                        captions_json, subs_dir, str(target_w), f"{duration:.3f}"
+                    ]
                 else:
-                    print(f"[Cutter] Karaoke PNG render warning: {ps_res.stderr[:300]}", file=sys.stderr)
+                    sub_cmd = []
+
+                if sub_cmd:
+                    sub_res = subprocess.run(sub_cmd, capture_output=True, text=True, timeout=45)
+                    if sub_res.returncode == 0 and os.path.exists(concat_path):
+                        has_karaoke_subs = True
+                    else:
+                        print(f"[Cutter] Karaoke PNG render warning: {sub_res.stderr[:300]}", file=sys.stderr)
             except Exception as se:
                 print(f"[Cutter] Subtitle load warning: {se}", file=sys.stderr)
 
