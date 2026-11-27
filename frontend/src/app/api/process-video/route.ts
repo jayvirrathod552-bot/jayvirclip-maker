@@ -659,17 +659,9 @@ export async function POST(req: Request) {
 
       const candidateTopics: CandidateTopic[] = [];
 
-      // Viral YouTube Shorts Sweet Spot: 30-40 seconds (adapts if user requests specific count)
+      // Viral YouTube Shorts Sweet Spot: 30-40 seconds (adapts automatically so requestedCount always fits!)
       let minTargetSec = 30;
       let maxTargetSec = 40;
-
-      if (!isAllClips && requestedCount > 0 && durationPreference === "auto" && totalDurationSec > 45) {
-        const idealPerClip = Math.floor((totalDurationSec - 10) / requestedCount);
-        if (idealPerClip < 38) {
-          minTargetSec = Math.max(18, idealPerClip - 4);
-          maxTargetSec = Math.max(26, idealPerClip + 5);
-        }
-      }
 
       if (durationPreference === "30_60" || durationPreference === "under_30") {
         minTargetSec = 30;
@@ -683,6 +675,14 @@ export async function POST(req: Request) {
       } else if (durationPreference === "custom" && customDurationSeconds >= 25) {
         minTargetSec = Math.max(25, customDurationSeconds - 12);
         maxTargetSec = Math.min(185, customDurationSeconds + 12);
+      }
+
+      if (!isAllClips && requestedCount > 0 && totalDurationSec > 45) {
+        const idealPerClip = Math.floor((totalDurationSec - 8) / requestedCount);
+        if (idealPerClip < maxTargetSec) {
+          minTargetSec = Math.max(15, idealPerClip - 3);
+          maxTargetSec = Math.max(20, idealPerClip + 2);
+        }
       }
 
       let currIdx = 0;
@@ -769,6 +769,75 @@ export async function POST(req: Request) {
 
         // Advance to next chapter across the timeline
         currIdx = endIdx;
+      }
+
+      // If user requested a specific count (e.g. Top 7 or Top 10) and sequential slices produced fewer,
+      // extract additional peak-anchored clips from high-scoring sentences (or sliding windows) so exact count is met!
+      if (!isAllClips && candidateTopics.length < requestedCount && sentences.length > 0) {
+        const targetWin = Math.max(22, Math.min(36, maxTargetSec));
+        const rankedSentences = [...sentences].sort((a, b) => b.score - a.score);
+        for (const anchor of rankedSentences) {
+          if (candidateTopics.length >= requestedCount) break;
+          const tooClose = candidateTopics.some((c) => Math.abs(c.startSeconds - anchor.start) < 12);
+          if (tooClose) continue;
+
+          const startIdx = sentences.indexOf(anchor);
+          let endIdx = startIdx;
+          let accText = "";
+          let accItems: typeof transcriptItems = [];
+          while (endIdx < sentences.length) {
+            const s = sentences[endIdx];
+            accText += (accText ? " " : "") + s.text;
+            accItems = accItems.concat(s.items);
+            endIdx++;
+            if (s.end - anchor.start >= targetWin) break;
+          }
+          const startSec = anchor.start;
+          const endSec = sentences[endIdx - 1].end;
+          const dur = parseFloat((endSec - startSec).toFixed(2));
+          if (dur >= 15) {
+            const hookText = anchor.text.trim().length > 8 && anchor.text.trim().length < 80
+              ? anchor.text.trim()
+              : `${anchor.text.trim().substring(0, 55)}...`;
+            candidateTopics.push({
+              startSeconds: Math.floor(startSec),
+              endSeconds: Math.ceil(endSec),
+              durationSeconds: Math.round(dur),
+              fullText: accText,
+              hook: hookText,
+              score: Math.min(99, Math.max(40, anchor.score)),
+              items: accItems,
+            });
+          }
+        }
+
+        // Final guarantee: if still short of requestedCount, add evenly-spaced highlight windows
+        if (candidateTopics.length < requestedCount && totalDurationSec >= 25) {
+          const winDur = Math.max(20, Math.min(35, Math.floor(totalDurationSec / 2)));
+          const maxStart = Math.max(0, totalDurationSec - winDur);
+          const slots = requestedCount * 2;
+          for (let k = 0; k < slots && candidateTopics.length < requestedCount; k++) {
+            const sSec = Math.floor((k * maxStart) / Math.max(1, slots - 1));
+            const eSec = Math.min(totalDurationSec, sSec + winDur);
+            if (candidateTopics.some((c) => Math.abs(c.startSeconds - sSec) < 5)) continue;
+            const winItems = transcriptItems.filter((it) => {
+              const st = it.offset / 1000;
+              const en = (it.offset + it.duration) / 1000;
+              return en >= sSec && st <= eSec;
+            });
+            const winText = winItems.map((it) => it.text.replace(/\[.*?\]/g, "").replace(/\n/g, " ").trim()).filter(Boolean).join(" ");
+            if (winItems.length === 0) continue;
+            candidateTopics.push({
+              startSeconds: sSec,
+              endSeconds: Math.ceil(eSec),
+              durationSeconds: Math.round(eSec - sSec),
+              fullText: winText || videoTitle,
+              hook: (winText || videoTitle).substring(0, 55),
+              score: 76,
+              items: winItems,
+            });
+          }
+        }
       }
 
       // STRICT MOST-VIRAL CLIP SELECTION:
@@ -913,16 +982,19 @@ export async function POST(req: Request) {
       // Determine sequential 30-40s Shorts chapters covering the entire video from 0:10 to the end
       const chunkDur = isAllClips
         ? 36
-        : Math.max(20, Math.min(40, Math.floor((estimatedDuration - 10) / Math.max(1, requestedCount))));
-      const totalArcs = isAllClips 
-        ? Math.max(3, Math.floor(estimatedDuration / chunkDur)) 
-        : Math.min(requestedCount, Math.max(1, Math.floor((estimatedDuration - 5) / chunkDur)));
+        : Math.max(20, Math.min(38, Math.floor((estimatedDuration - 10) / Math.max(1, requestedCount))));
+      const totalArcs = isAllClips
+        ? Math.max(3, Math.min(8, Math.floor(estimatedDuration / chunkDur)))
+        : requestedCount;
+      const stepSec = isAllClips
+        ? chunkDur
+        : Math.max(10, Math.floor(Math.max(0, estimatedDuration - chunkDur - 10) / Math.max(1, totalArcs - 1)));
 
       for (let i = 0; i < totalArcs; i++) {
-        const startSec = Math.floor(10 + i * chunkDur);
+        const startSec = Math.floor(10 + i * stepSec);
         const endSec = Math.min(estimatedDuration, startSec + chunkDur);
         const actualDur = endSec - startSec;
-        if (actualDur < 20) break;
+        if (actualDur < 12) break;
 
         const fallbackTitles = [
           `🔥 ${cleanTitle}: The Moment That Hooks Everyone!`,
@@ -1021,11 +1093,14 @@ export async function POST(req: Request) {
 
     for (const c of generatedClips) {
       if (seenIds.has(c.id)) continue;
-      // Check if this clip overlaps heavily with an already selected clip (more than 4s overlap)
-      const isOverlap = seenIntervals.some(
+      // Avoid exact/near-duplicate clips, while preserving exact requestedCount on shorter videos
+      const isNearDuplicate = seenIntervals.some(
+        (iv) => Math.abs(c.startSeconds - iv.start) < 6 && Math.abs(c.endSeconds - iv.end) < 6
+      );
+      const isHeavyOverlap = seenIntervals.some(
         (iv) => Math.max(c.startSeconds, iv.start) < Math.min(c.endSeconds, iv.end) - 4
       );
-      if (!isOverlap) {
+      if (!isNearDuplicate && (!isHeavyOverlap || (!isAllClips && uniqueGeneratedClips.length < requestedCount))) {
         seenIds.add(c.id);
         seenIntervals.push({ start: c.startSeconds, end: c.endSeconds });
         uniqueGeneratedClips.push(c);
