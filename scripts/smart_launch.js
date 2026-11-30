@@ -31,12 +31,27 @@ function openBrowser() {
   exec(`start "" "${URL}"`);
 }
 
+function cleanStaleLocks() {
+  const cacheDir = path.resolve(FRONTEND_DIR, 'public', 'clips', '_cache');
+  if (!fs.existsSync(cacheDir)) return;
+  try {
+    for (const file of fs.readdirSync(cacheDir)) {
+      if (file.endsWith('.lock') || file.endsWith('.part') || file.endsWith('.ytdl')) {
+        try {
+          fs.unlinkSync(path.join(cacheDir, file));
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
 async function main() {
-  console.log("Checking if OpusClip server is already running...");
+  cleanStaleLocks();
+  console.log("Checking if Jayvir Studio server is already running...");
   const alreadyRunning = await checkServer();
   
   if (alreadyRunning) {
-    console.log("OpusClip server is already active and healthy!");
+    console.log("Jayvir Studio server is already active and healthy!");
     openBrowser();
     process.exit(0);
   }
@@ -56,7 +71,7 @@ async function main() {
   console.log("Server initializing... Waiting for port 3000 to be ready...");
 
   const startTime = Date.now();
-  const maxWaitMs = 30000; // 30 seconds max
+  const maxWaitMs = 90000; // 90 seconds max for cold boot after laptop restart
 
   while (Date.now() - startTime < maxWaitMs) {
     process.stdout.write(".");
