@@ -42,6 +42,44 @@ def emit_progress(pct: int, stage: str, clip_url: str = None, file_size: int = N
     print(json.dumps(payload), flush=True)
 
 
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            exit_code = ctypes.c_ulong()
+            ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return exit_code.value == 259  # STILL_ACTIVE
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _clear_if_dead_lock(lock_path: str, max_age_sec: int = 300) -> bool:
+    """Return True if lock is still held by a live process; delete and return False if stale/dead."""
+    if not os.path.exists(lock_path):
+        return False
+    try:
+        with open(lock_path, "r") as f:
+            pid_str = f.read().strip()
+        if pid_str.isdigit() and not _is_pid_alive(int(pid_str)):
+            os.remove(lock_path)
+            return False
+        if time.time() - os.path.getmtime(lock_path) > max_age_sec:
+            os.remove(lock_path)
+            return False
+    except Exception:
+        pass
+    return True
+
+
 def _fmt_srt_time(sec: float) -> str:
     sec = max(0.0, float(sec))
     h = int(sec // 3600)
@@ -158,7 +196,7 @@ def cut_clip(
                 lock_file = (cached_source + ".lock") if cached_source else None
                 if lock_file:
                     wait_elapsed = 0
-                    while os.path.exists(lock_file) and wait_elapsed < 180:
+                    while _clear_if_dead_lock(lock_file, max_age_sec=240) and wait_elapsed < 180:
                         if wait_elapsed % 4 == 0:
                             emit_progress(22, "Waiting for shared video cache...")
                         time.sleep(1)
@@ -325,13 +363,7 @@ def cut_clip(
         # Serialize FFmpeg GPU/CPU encoding so multiple concurrent requests never choke QSV/CPU
         render_lock = os.path.join(cache_dir, "ffmpeg_render.lock")
         lock_wait = 0
-        while os.path.exists(render_lock) and lock_wait < 120:
-            try:
-                if time.time() - os.path.getmtime(render_lock) > 150:
-                    os.remove(render_lock)
-                    break
-            except Exception:
-                pass
+        while _clear_if_dead_lock(render_lock, max_age_sec=150) and lock_wait < 120:
             time.sleep(0.5)
             lock_wait += 0.5
 

@@ -32,17 +32,22 @@ function openBrowser() {
 }
 
 function cleanStaleLocks() {
-  const cacheDir = path.resolve(FRONTEND_DIR, 'public', 'clips', '_cache');
-  if (!fs.existsSync(cacheDir)) return;
-  try {
-    for (const file of fs.readdirSync(cacheDir)) {
-      if (file.endsWith('.lock') || file.endsWith('.part') || file.endsWith('.ytdl')) {
-        try {
-          fs.unlinkSync(path.join(cacheDir, file));
-        } catch {}
+  const dirs = [
+    path.resolve(PROJECT_ROOT, 'public', 'cache_videos'),
+    path.resolve(FRONTEND_DIR, 'public', 'clips', '_cache'),
+  ];
+  for (const cacheDir of dirs) {
+    if (!fs.existsSync(cacheDir)) continue;
+    try {
+      for (const file of fs.readdirSync(cacheDir)) {
+        if (file.endsWith('.lock') || file.endsWith('.part') || file.endsWith('.ytdl')) {
+          try {
+            fs.unlinkSync(path.join(cacheDir, file));
+          } catch {}
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 }
 
 async function main() {
