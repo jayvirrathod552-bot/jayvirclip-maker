@@ -75,7 +75,9 @@ def get_audio_tracks(video_url: str):
         'thumbnail': info.get('thumbnail', ''),
         'hasMultiAudio': has_multi,
         'totalTracks': len(tracks),
-        'tracks': tracks
+        'tracks': tracks,
+        'heatmap': info.get('heatmap') or [],
+        'chapters': info.get('chapters') or [],
     }
 
 if __name__ == '__main__':

@@ -391,8 +391,31 @@ export async function POST(req: Request) {
       }
     }
 
-    // 2. Fetch transcript fast (Selected Dub -> Default fast track)
+    // 2. Fetch transcript AND YouTube Most-Replayed Heatmap in parallel for true viral peak detection
     let transcriptItems: { text: string; duration: number; offset: number }[] = [];
+    let ytHeatmap: { start_time: number; end_time: number; value: number }[] = [];
+    let ytDurationSec = 0;
+
+    const heatmapPromise = (async () => {
+      if (!rawUrl) return;
+      try {
+        const { execFile } = await import("child_process");
+        const { promisify } = await import("util");
+        const execAsync = promisify(execFile);
+        let scriptPath = path.resolve(process.cwd(), "backend", "get_audio_tracks.py");
+        if (!fs.existsSync(scriptPath)) {
+          scriptPath = path.resolve(process.cwd(), "..", "backend", "get_audio_tracks.py");
+        }
+        if (fs.existsSync(scriptPath)) {
+          const { stdout } = await execAsync("python", [scriptPath, rawUrl], { timeout: 9000 });
+          const lines = stdout.trim().split("\n");
+          const info = JSON.parse(lines[lines.length - 1]);
+          if (Array.isArray(info.heatmap)) ytHeatmap = info.heatmap;
+          if (info.duration && info.duration > 10) ytDurationSec = Math.round(info.duration);
+        }
+      } catch {}
+    })();
+
     if (youtubeId) {
       if (selectedAudioLanguage && selectedAudioLanguage !== "default") {
         try {
@@ -438,6 +461,7 @@ export async function POST(req: Request) {
         }
       }
     }
+    await heatmapPromise;
 
     const generatedClips: ProcessedClipData[] = [];
 
@@ -643,6 +667,17 @@ export async function POST(req: Request) {
         if (wps >= 2.3) score += 8;
         else if (wps < 1.0) score -= 10;
 
+        // YouTube Most-Replayed Heatmap Boost (skip initial 0-5s click-in spike)
+        if (ytHeatmap.length > 0 && s.start >= 5) {
+          let maxHeat = 0;
+          for (const hb of ytHeatmap) {
+            if (hb.end_time >= s.start && hb.start_time <= s.end && hb.value > maxHeat) {
+              maxHeat = hb.value;
+            }
+          }
+          score += Math.round(maxHeat * 32);
+        }
+
         s.score = Math.max(10, Math.min(99, score));
       });
 
@@ -683,6 +718,78 @@ export async function POST(req: Request) {
           minTargetSec = Math.max(15, idealPerClip - 3);
           maxTargetSec = Math.max(20, idealPerClip + 2);
         }
+      }
+
+      // STEP C-0: Peak-Anchored Most-Viral Moment Extraction (Hooks right before YouTube Replay & Viral Spikes!)
+      const peakSentenceOrder = sentences
+        .map((s, idx) => ({ s, idx }))
+        .filter(({ s }) => s.score >= 62 && s.start >= 4)
+        .sort((a, b) => b.s.score - a.s.score);
+
+      for (const { idx: peakIdx } of peakSentenceOrder) {
+        const peakTime = sentences[peakIdx].start;
+        // Skip if this peak is already covered by an existing candidate clip
+        const alreadyCovered = candidateTopics.some(
+          (c) => peakTime >= c.startSeconds && peakTime <= c.endSeconds
+        );
+        if (alreadyCovered) continue;
+
+        // Anchor 1-2 sentences (3-8s) BEFORE the peak so the clip opens with setup/hook before climax
+        let startIdx = peakIdx;
+        while (startIdx > 0 && sentences[peakIdx].start - sentences[startIdx - 1].start <= 7) {
+          startIdx--;
+        }
+
+        let endIdx = startIdx;
+        let accText = "";
+        let accItems: typeof transcriptItems = [];
+        while (endIdx < sentences.length) {
+          const s = sentences[endIdx];
+          const potDur = s.end - sentences[startIdx].start;
+          accText += (accText ? " " : "") + s.text;
+          accItems = accItems.concat(s.items);
+          endIdx++;
+          if (potDur >= maxTargetSec) break;
+          if (potDur >= minTargetSec && endIdx < sentences.length) {
+            const hasPunct = /[.?!।\n]/.test(s.text.trim());
+            const nextSent = sentences[endIdx];
+            const hasPause = nextSent && nextSent.start - s.end > 0.35;
+            if (hasPunct || hasPause) break;
+          }
+        }
+
+        const startSec = sentences[startIdx].start;
+        const endSec = sentences[endIdx - 1].end;
+        const dur = parseFloat((endSec - startSec).toFixed(2));
+        if (dur < Math.min(18, minTargetSec)) continue;
+
+        const overlapsExisting = candidateTopics.some(
+          (c) => Math.max(Math.floor(startSec), c.startSeconds) < Math.min(Math.ceil(endSec), c.endSeconds) - 6
+        );
+        if (overlapsExisting) continue;
+
+        let sumScore = 0;
+        let maxSpike = 0;
+        for (let j = startIdx; j < endIdx; j++) {
+          sumScore += sentences[j].score;
+          if (sentences[j].score > maxSpike) maxSpike = sentences[j].score;
+        }
+        const avgScore = sumScore / Math.max(1, endIdx - startIdx);
+        const trueScore = Math.min(99, Math.max(60, Math.round(avgScore * 0.45 + maxSpike * 0.55 + 5)));
+        const opener = sentences[startIdx].text.trim();
+        const hookText = opener.length > 8 && opener.length < 80 ? opener : `${opener.substring(0, 55)}...`;
+
+        candidateTopics.push({
+          startSeconds: Math.floor(startSec),
+          endSeconds: Math.ceil(endSec),
+          durationSeconds: Math.round(dur),
+          fullText: accText,
+          hook: hookText,
+          score: trueScore,
+          items: accItems,
+        });
+
+        if (!isAllClips && candidateTopics.length >= requestedCount * 2) break;
       }
 
       let currIdx = 0;
@@ -957,41 +1064,39 @@ export async function POST(req: Request) {
       console.log(`[API process-video] Running dynamic narrative arc analysis for: ${videoTitle}`);
       const cleanTitle = videoTitle.substring(0, 36);
 
-      // Estimate duration: default to 480s (8 mins) or detect true duration from video source
-      let estimatedDuration = 480;
-      if (rawUrl) {
-        try {
-          const { execFile } = await import("child_process");
-          const { promisify } = await import("util");
-          const execAsync = promisify(execFile);
-          let scriptPath = path.resolve(process.cwd(), "backend", "get_audio_tracks.py");
-          if (!fs.existsSync(scriptPath)) {
-            scriptPath = path.resolve(process.cwd(), "..", "backend", "get_audio_tracks.py");
-          }
-          if (fs.existsSync(scriptPath)) {
-            const { stdout } = await execAsync("python", [scriptPath, rawUrl], { timeout: 6000 });
-            const lines = stdout.trim().split("\n");
-            const info = JSON.parse(lines[lines.length - 1]);
-            if (info.duration && info.duration > 30) {
-              estimatedDuration = Math.round(info.duration);
-            }
-          }
-        } catch {}
-      }
+      // Estimate duration: use ytDurationSec from yt-dlp heatmap call if available, else default 480s
+      let estimatedDuration = ytDurationSec > 30 ? ytDurationSec : 480;
 
-      // Determine sequential 30-40s Shorts chapters covering the entire video from 0:10 to the end
+      // Determine sequential 30-40s Shorts chapters — anchored on YouTube Most-Replayed Heatmap peaks if available!
       const chunkDur = isAllClips
         ? 36
         : Math.max(20, Math.min(38, Math.floor((estimatedDuration - 10) / Math.max(1, requestedCount))));
       const totalArcs = isAllClips
         ? Math.max(3, Math.min(8, Math.floor(estimatedDuration / chunkDur)))
         : requestedCount;
+
+      const heatmapStarts: number[] = [];
+      if (ytHeatmap.length > 0) {
+        const sortedHeat = [...ytHeatmap]
+          .filter((h) => h.start_time >= 5 && h.end_time <= estimatedDuration - 12)
+          .sort((a, b) => b.value - a.value);
+        for (const h of sortedHeat) {
+          if (heatmapStarts.length >= totalArcs) break;
+          const candStart = Math.max(4, Math.floor(h.start_time - 6));
+          if (!heatmapStarts.some((s) => Math.abs(s - candStart) < Math.max(15, chunkDur - 8))) {
+            heatmapStarts.push(candStart);
+          }
+        }
+      }
+
       const stepSec = isAllClips
         ? chunkDur
         : Math.max(10, Math.floor(Math.max(0, estimatedDuration - chunkDur - 10) / Math.max(1, totalArcs - 1)));
 
       for (let i = 0; i < totalArcs; i++) {
-        const startSec = Math.floor(10 + i * stepSec);
+        const startSec = i < heatmapStarts.length
+          ? heatmapStarts[i]
+          : Math.floor(10 + i * stepSec);
         const endSec = Math.min(estimatedDuration, startSec + chunkDur);
         const actualDur = endSec - startSec;
         if (actualDur < 12) break;
