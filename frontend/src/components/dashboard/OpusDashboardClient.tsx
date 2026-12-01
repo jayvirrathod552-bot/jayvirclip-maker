@@ -252,6 +252,7 @@ export function OpusDashboardClient({
   const [isPricingOpen, setIsPricingOpen] = useState(false);
   const [cuttingClipId, setCuttingClipId] = useState<string | null>(null);
   const [cuttingProgressMap, setCuttingProgressMap] = useState<Record<string, number>>({});
+  const [queuedClipIds, setQueuedClipIds] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modern In-App Toast System
@@ -506,10 +507,12 @@ export function OpusDashboardClient({
           setBatchTotal(status.totalInBatch || 0);
           setBatchStage(status.currentClipStage || "Rendering clips in background...");
           setBatchEtaText(status.etaSeconds > 0 ? formatEta(status.etaSeconds) : "Finishing...");
+          setQueuedClipIds(Array.isArray(status.queuedClipIds) ? status.queuedClipIds : []);
           if (status.activeClipId) {
             setCuttingProgressMap((prev) => ({ ...prev, [status.activeClipId]: status.currentClipPct || 15 }));
           }
         } else {
+          setQueuedClipIds([]);
           setIsBatchCutting((wasRunning) => {
             if (wasRunning) {
               setBatchProgress(100);
@@ -2039,12 +2042,14 @@ export function OpusDashboardClient({
                       </button>
                     </div>
 
-                    {/* Status badge: Cut MP4 Ready vs Preview */}
+                    {/* Status badge: Cut MP4 Ready vs Live Cut % */}
                     <div className={`absolute top-10 left-3 z-10 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold backdrop-blur-md border shadow-md ${
                       clip.videoUrl 
                         ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-300' 
                         : cuttingProgressMap[clip.id]
                         ? 'bg-amber-950/90 border-amber-500/50 text-amber-300 animate-pulse'
+                        : queuedClipIds.includes(clip.id)
+                        ? 'bg-indigo-950/90 border-indigo-500/50 text-indigo-300'
                         : 'bg-black/70 border-white/10 text-slate-300'
                     }`}>
                       {clip.videoUrl ? (
@@ -2057,8 +2062,13 @@ export function OpusDashboardClient({
                           <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
                           <span>Cutting {cuttingProgressMap[clip.id]}%</span>
                         </>
+                      ) : queuedClipIds.includes(clip.id) ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />
+                          <span>Queued • 0%</span>
+                        </>
                       ) : (
-                        <span>Instant Preview</span>
+                        <span>Pending Cut (0%)</span>
                       )}
                     </div>
 

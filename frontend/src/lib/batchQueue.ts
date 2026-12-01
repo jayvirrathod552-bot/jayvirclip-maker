@@ -304,5 +304,6 @@ export function getQueueStatus() {
     avgSecPerClip: Math.round(state.avgSecPerClip),
     completedClipUrls: state.completedClipUrls,
     pausedFolders: state.pausedFolders,
+    queuedClipIds: state.jobs.map((j) => j.id),
   };
 }

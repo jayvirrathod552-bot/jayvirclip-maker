@@ -151,7 +151,7 @@ def cut_clip(
     quality_lower = quality.lower().strip()
     if quality_lower in ("4k", "2160p", "uhd"):
         target_w, target_h = 2160, 3840
-        bg_scale = "540:960"
+        bg_scale = "270:480"
         crf_val = "18"
         max_height = 2160
         ydl_height_filter = ""
@@ -163,7 +163,7 @@ def cut_clip(
         ydl_height_filter = "[height<=720]"
     else:  # Default: 1080p Full HD (True High Quality source!)
         target_w, target_h = 1080, 1920
-        bg_scale = "270:480"
+        bg_scale = "180:320"
         crf_val = "19"
         max_height = 1080
         ydl_height_filter = "[height<=1080]"
