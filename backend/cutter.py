@@ -178,6 +178,7 @@ def cut_clip(
 
         input_args = []
         audio_map = "0:a?"
+        sub_input_idx = 1
 
         if is_local_file:
             emit_progress(20, f"Processing local video file [{start_sec}s - {end_sec}s]...")
@@ -206,7 +207,7 @@ def cut_clip(
                     emit_progress(25, f"Using high-speed cached source video ({quality.upper()})...")
                     input_args = ["-ss", str(start_sec), "-t", str(duration), "-i", cached_source]
                 else:
-                    emit_progress(20, f"Downloading fast source ({audio_lang.upper()} audio)...")
+                    emit_progress(20, f"Fetching fast stream slice ({audio_lang.upper()} audio)...")
                     if audio_lang and audio_lang not in ("default", "original", ""):
                         ydl_format = (
                             f"bestvideo{ydl_height_filter}[ext=mp4]+bestaudio[language={audio_lang}]/"
@@ -223,49 +224,84 @@ def cut_clip(
                             f"best[height<=720][ext=mp4]/best[height<=720]/best"
                         )
 
-                    temp_stem = os.path.join(cache_dir, f"{yt_id}_{quality_lower}_tmp") if yt_id else os.path.join(tmpdir, "src_tmp")
+                    # Fast Direct HTTP Range Slicing for long videos (>5 mins) so we NEVER wait to download 2GB!
+                    used_direct_stream = False
                     try:
-                        if lock_file:
-                            with open(lock_file, "w") as lf:
-                                lf.write(str(os.getpid()))
-                        ydl_cache_opts = {
-                            'ffmpeg_location': ffmpeg_dir,
-                            'format': ydl_format,
-                            'merge_output_format': 'mp4',
-                            'outtmpl': temp_stem + '.%(ext)s',
+                        ydl_info_opts = {
                             'quiet': True,
                             'no_warnings': True,
-                            'buffersize': 8 * 1024 * 1024,
-                            'concurrent_fragment_downloads': 16,
+                            'format': ydl_format,
                             'nocheckcertificate': True,
+                            'socket_timeout': 10,
                         }
-                        with yt_dlp.YoutubeDL(ydl_cache_opts) as ydl:
-                            ydl.download([video_url])
+                        with yt_dlp.YoutubeDL(ydl_info_opts) as ydl:
+                            info = ydl.extract_info(video_url, download=False)
+                        vid_dur = float(info.get('duration') or 0)
+                        rf = info.get('requested_formats') or ([info] if info.get('url') else [])
+                        if vid_dur > 300 and rf and all(f.get('url') for f in rf):
+                            v_url = rf[0]['url']
+                            input_args = [
+                                "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2",
+                                "-ss", str(start_sec), "-t", str(duration), "-i", v_url
+                            ]
+                            if len(rf) > 1:
+                                a_url = rf[1]['url']
+                                input_args += [
+                                    "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2",
+                                    "-ss", str(start_sec), "-t", str(duration), "-i", a_url
+                                ]
+                                audio_map = "1:a?"
+                                sub_input_idx = 2
+                            used_direct_stream = True
+                            emit_progress(35, f"Direct HTTP Range Slice ready ({quality.upper()})...")
+                    except Exception as de:
+                        print(f"[Cutter] Direct stream info fallback: {de}", file=sys.stderr)
 
-                        search_dir = cache_dir if yt_id else tmpdir
-                        prefix = f"{yt_id}_{quality_lower}_tmp" if yt_id else "src_tmp"
-                        candidates = [
-                            os.path.join(search_dir, f) for f in os.listdir(search_dir)
-                            if f.startswith(prefix) and not f.endswith(".part") and not f.endswith(".ytdl")
-                        ]
-                        if candidates:
-                            best_file = max(candidates, key=os.path.getsize)
-                            if os.path.getsize(best_file) > 300000:
-                                if cached_source:
-                                    os.replace(best_file, cached_source)
-                                    input_args = ["-ss", str(start_sec), "-t", str(duration), "-i", cached_source]
-                                else:
-                                    input_args = ["-ss", str(start_sec), "-t", str(duration), "-i", best_file]
-                    except Exception as e:
-                        print(f"[Cutter] Fast cache download failed: {e}", file=sys.stderr)
-                        emit_progress(0, f"Download error: {e}", success=False)
-                        return False
-                    finally:
-                        if lock_file and os.path.exists(lock_file):
-                            try:
-                                os.remove(lock_file)
-                            except Exception:
-                                pass
+                    if not used_direct_stream:
+                        emit_progress(20, f"Downloading fast source ({audio_lang.upper()} audio)...")
+                        temp_stem = os.path.join(cache_dir, f"{yt_id}_{quality_lower}_tmp") if yt_id else os.path.join(tmpdir, "src_tmp")
+                        try:
+                            if lock_file:
+                                with open(lock_file, "w") as lf:
+                                    lf.write(str(os.getpid()))
+                            ydl_cache_opts = {
+                                'ffmpeg_location': ffmpeg_dir,
+                                'format': ydl_format,
+                                'merge_output_format': 'mp4',
+                                'outtmpl': temp_stem + '.%(ext)s',
+                                'quiet': True,
+                                'no_warnings': True,
+                                'buffersize': 8 * 1024 * 1024,
+                                'concurrent_fragment_downloads': 16,
+                                'nocheckcertificate': True,
+                            }
+                            with yt_dlp.YoutubeDL(ydl_cache_opts) as ydl:
+                                ydl.download([video_url])
+
+                            search_dir = cache_dir if yt_id else tmpdir
+                            prefix = f"{yt_id}_{quality_lower}_tmp" if yt_id else "src_tmp"
+                            candidates = [
+                                os.path.join(search_dir, f) for f in os.listdir(search_dir)
+                                if f.startswith(prefix) and not f.endswith(".part") and not f.endswith(".ytdl")
+                            ]
+                            if candidates:
+                                best_file = max(candidates, key=os.path.getsize)
+                                if os.path.getsize(best_file) > 300000:
+                                    if cached_source:
+                                        os.replace(best_file, cached_source)
+                                        input_args = ["-ss", str(start_sec), "-t", str(duration), "-i", cached_source]
+                                    else:
+                                        input_args = ["-ss", str(start_sec), "-t", str(duration), "-i", best_file]
+                        except Exception as e:
+                            print(f"[Cutter] Fast cache download failed: {e}", file=sys.stderr)
+                            emit_progress(0, f"Download error: {e}", success=False)
+                            return False
+                        finally:
+                            if lock_file and os.path.exists(lock_file):
+                                try:
+                                    os.remove(lock_file)
+                                except Exception:
+                                    pass
 
         if not input_args:
             return False
@@ -328,7 +364,7 @@ def cut_clip(
 
         if has_karaoke_subs:
             sub_y = int(round(target_h * 0.75))
-            video_filter += f";[vbase][1:v]overlay=0:{sub_y}:eof_action=pass,format=yuv420p[vout]"
+            video_filter += f";[vbase][{sub_input_idx}:v]overlay=0:{sub_y}:eof_action=pass,format=yuv420p[vout]"
 
         temp_output = os.path.join(tmpdir, "rendered_clip.mp4")
 
