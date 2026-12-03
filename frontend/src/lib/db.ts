@@ -318,17 +318,54 @@ export async function getAllStoredClips(): Promise<StoredClip[]> {
 }
 
 /**
- * Delete a clip from the database.
+ * Delete a clip from the database and its rendered MP4 files from disk.
  */
 export async function deleteStoredClip(clipId: string): Promise<boolean> {
   const db = readDatabase();
+  const target = db.clips.find((c) => c.id === clipId);
   const initialLen = db.clips.length;
   db.clips = db.clips.filter((c) => c.id !== clipId);
-  if (db.clips.length !== initialLen) {
-    writeDatabase(db);
-    return true;
+  if (db.clips.length === initialLen) return false;
+
+  writeDatabase(db);
+
+  // Also remove rendered MP4 files (both normal and _sub_ variants) from disk
+  try {
+    const safeId = clipId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const folder = target?.folderName
+      ? target.folderName.replace(/[\\/:\*\?"<>\|]/g, "_")
+      : null;
+
+    const clipDirs = folder
+      ? [
+          path.resolve(process.cwd(), "public", "clips", folder),
+          path.resolve(process.cwd(), "frontend", "public", "clips", folder),
+        ]
+      : [
+          path.resolve(process.cwd(), "public", "clips"),
+          path.resolve(process.cwd(), "frontend", "public", "clips"),
+        ];
+
+    for (const dir of clipDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const fname of fs.readdirSync(dir)) {
+        if (fname.startsWith(safeId + "_") && fname.endsWith(".mp4")) {
+          try {
+            fs.unlinkSync(path.join(dir, fname));
+          } catch {}
+        }
+      }
+      if (folder && fs.readdirSync(dir).length === 0) {
+        try {
+          fs.rmdirSync(dir);
+        } catch {}
+      }
+    }
+  } catch (err) {
+    console.warn(`[Database] Could not remove clip MP4 from disk (${clipId}):`, err);
   }
-  return false;
+
+  return true;
 }
 
 /**
@@ -336,6 +373,13 @@ export async function deleteStoredClip(clipId: string): Promise<boolean> {
  */
 export async function deleteStoredFolder(folderName: string): Promise<{ deletedClips: number; diskRemoved: boolean }> {
   const db = readDatabase();
+  const removedYoutubeIds = new Set(
+    db.clips.filter((c) => c.folderName === folderName && c.youtubeId).map((c) => c.youtubeId as string)
+  );
+  for (const v of db.videos) {
+    if (v.folderName === folderName && v.youtubeId) removedYoutubeIds.add(v.youtubeId);
+  }
+
   const initialLen = db.clips.length;
   db.clips = db.clips.filter((c) => c.folderName !== folderName);
   db.videos = db.videos.filter((v) => v.folderName !== folderName);
@@ -354,6 +398,29 @@ export async function deleteStoredFolder(folderName: string): Promise<{ deletedC
       if (fs.existsSync(dir)) {
         fs.rmSync(dir, { recursive: true, force: true });
         diskRemoved = true;
+      }
+    }
+
+    // Remove unused source cache videos for deleted youtubeIds
+    const stillUsedYtIds = new Set([
+      ...db.clips.map((c) => c.youtubeId).filter(Boolean),
+      ...db.videos.map((v) => v.youtubeId).filter(Boolean),
+    ]);
+    const cacheDirs = [
+      path.resolve(process.cwd(), "public", "cache_videos"),
+      path.resolve(process.cwd(), "..", "public", "cache_videos"),
+    ];
+    for (const yid of removedYoutubeIds) {
+      if (stillUsedYtIds.has(yid)) continue;
+      for (const cdir of cacheDirs) {
+        if (!fs.existsSync(cdir)) continue;
+        for (const f of fs.readdirSync(cdir)) {
+          if (f.startsWith(`${yid}_`)) {
+            try {
+              fs.unlinkSync(path.join(cdir, f));
+            } catch {}
+          }
+        }
       }
     }
   } catch (err) {
