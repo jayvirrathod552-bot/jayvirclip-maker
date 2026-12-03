@@ -198,7 +198,15 @@ async function processQueueLoop() {
       state.activeFolderKey = job.folderKey;
       state.activeFolderTitle = job.folderTitle;
 
-      await runSingleJob(job, state);
+      // Retry once automatically if a transient network/stream hiccup prevented output creation
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await runSingleJob(job, state);
+        if (state.completedClipUrls[job.id] || state.pausedFolders[job.folderKey]) break;
+        if (attempt === 1) {
+          state.currentClipPct = 10;
+          state.currentClipStage = `Retrying: ${job.title}`;
+        }
+      }
 
       if (!state.pausedFolders[job.folderKey]) {
         state.completedInBatch++;
