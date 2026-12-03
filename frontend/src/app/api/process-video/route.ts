@@ -947,10 +947,19 @@ export async function POST(req: Request) {
         }
       }
 
+      // Deduplicate near-identical candidate topics BEFORE selecting top N so uniqueGeneratedClips never drops a slot!
+      const dedupedCandidates: CandidateTopic[] = [];
+      for (const cand of [...candidateTopics].sort((a, b) => b.score - a.score)) {
+        const isDup = dedupedCandidates.some(
+          (ex) => Math.abs(cand.startSeconds - ex.startSeconds) < 8 && Math.abs(cand.endSeconds - ex.endSeconds) < 8
+        );
+        if (!isDup) dedupedCandidates.push(cand);
+      }
+
       // STRICT MOST-VIRAL CLIP SELECTION:
       // 1. If user chose a specific count (Top 3/5/7/10), ALWAYS return up to that exact count ranked by highest virality!
       // 2. If user chose "All / Auto Viral", keep ONLY genuine high-virality peak moments (score >= 68).
-      const rankedByVirality = [...candidateTopics].sort((a, b) => b.score - a.score);
+      const rankedByVirality = dedupedCandidates;
       let selectedTopics: CandidateTopic[] = [];
 
       if (!isAllClips) {
@@ -1198,14 +1207,13 @@ export async function POST(req: Request) {
 
     for (const c of generatedClips) {
       if (seenIds.has(c.id)) continue;
-      // Avoid exact/near-duplicate clips, while preserving exact requestedCount on shorter videos
       const isNearDuplicate = seenIntervals.some(
         (iv) => Math.abs(c.startSeconds - iv.start) < 6 && Math.abs(c.endSeconds - iv.end) < 6
       );
       const isHeavyOverlap = seenIntervals.some(
         (iv) => Math.max(c.startSeconds, iv.start) < Math.min(c.endSeconds, iv.end) - 4
       );
-      if (!isNearDuplicate && (!isHeavyOverlap || (!isAllClips && uniqueGeneratedClips.length < requestedCount))) {
+      if ((!isNearDuplicate && !isHeavyOverlap) || (!isAllClips && uniqueGeneratedClips.length < requestedCount)) {
         seenIds.add(c.id);
         seenIntervals.push({ start: c.startSeconds, end: c.endSeconds });
         uniqueGeneratedClips.push(c);
