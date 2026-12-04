@@ -344,11 +344,34 @@ def cut_clip(
             except Exception as se:
                 print(f"[Cutter] Subtitle load warning: {se}", file=sys.stderr)
 
+        # Cache @Beast Blast top-space watermark PNG once per resolution for zero-overhead overlay
+        has_watermark = False
+        wm_png = os.path.join(cache_dir, f"beast_blast_wm_{target_w}.png")
+        if not os.path.exists(wm_png) or os.path.getsize(wm_png) < 500:
+            wm_ps = os.path.join(backend_dir, "render_watermark.ps1")
+            wm_py = os.path.join(backend_dir, "render_watermark.py")
+            try:
+                if sys.platform == "win32" and os.path.exists(wm_ps):
+                    subprocess.run(
+                        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", wm_ps, "-OutPng", wm_png, "-Width", str(target_w)],
+                        capture_output=True, text=True, timeout=20,
+                    )
+                elif os.path.exists(wm_py):
+                    subprocess.run(
+                        [sys.executable, wm_py, wm_png, str(target_w)],
+                        capture_output=True, text=True, timeout=20,
+                    )
+            except Exception as we:
+                print(f"[Cutter] Watermark render warning: {we}", file=sys.stderr)
+        if os.path.exists(wm_png) and os.path.getsize(wm_png) >= 500:
+            has_watermark = True
+
         fade_out_start = max(1.0, duration - 0.25)
         trans_filter = f",fade=t=in:st=0:d=0.15,fade=t=out:st={fade_out_start:.2f}:d=0.25"
 
         # Reset PTS to 0 (setpts=PTS-STARTPTS) + smooth fade transitions (fast bilinear scaling for 3x speed!)
-        base_out_pad = "[vbase]" if has_karaoke_subs else "[vout]"
+        needs_overlay = has_karaoke_subs or has_watermark
+        base_out_pad = "[vbase]" if needs_overlay else "[vout]"
         if fit_mode == "smart_fit":
             video_filter = (
                 f"[0:v]setpts=PTS-STARTPTS,scale={bg_scale}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
@@ -362,9 +385,18 @@ def cut_clip(
                 f"crop={target_w}:{target_h}{trans_filter},format=yuv420p{base_out_pad}"
             )
 
+        cur_pad = "[vbase]"
         if has_karaoke_subs:
             sub_y = int(round(target_h * 0.75))
-            video_filter += f";[vbase][{sub_input_idx}:v]overlay=0:{sub_y}:eof_action=pass,format=yuv420p[vout]"
+            next_pad = "[vk]" if has_watermark else "[vout]"
+            fmt_tail = "" if has_watermark else ",format=yuv420p"
+            video_filter += f";{cur_pad}[{sub_input_idx}:v]overlay=0:{sub_y}:eof_action=pass{fmt_tail}{next_pad}"
+            cur_pad = next_pad
+
+        if has_watermark:
+            wm_y = int(round(target_h * 0.13))
+            wm_input_idx = sub_input_idx + (1 if has_karaoke_subs else 0)
+            video_filter += f";{cur_pad}[{wm_input_idx}:v]overlay=0:{wm_y},format=yuv420p[vout]"
 
         temp_output = os.path.join(tmpdir, "rendered_clip.mp4")
 
@@ -377,8 +409,9 @@ def cut_clip(
                 else ["-c:v", "libx264", "-preset", "superfast", "-crf", crf_val, "-profile:v", "high", "-level", "4.1"]
             )
             sub_inputs = ["-f", "concat", "-safe", "0", "-i", concat_path] if has_karaoke_subs else []
+            wm_inputs = ["-i", wm_png] if has_watermark else []
             return [
-                ffmpeg_bin, "-y", *input_args, *sub_inputs,
+                ffmpeg_bin, "-y", *input_args, *sub_inputs, *wm_inputs,
                 "-filter_complex", video_filter,
                 "-map", "[vout]", "-map", audio_map,
                 *v_enc,
