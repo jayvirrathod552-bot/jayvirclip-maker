@@ -145,7 +145,7 @@ export function DownloadOptionsModal({
           fitMode,
           audioLanguage: clip.audioLanguage || "hi",
           quality,
-          forceReCut: true,
+          forceReCut: false,
           folderName: clip.folderName,
           burnSubtitles: includeSubtitles,
           captions: includeSubtitles ? finalCaptions : [],

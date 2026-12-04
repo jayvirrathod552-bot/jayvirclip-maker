@@ -238,7 +238,7 @@ def cut_clip(
                             info = ydl.extract_info(video_url, download=False)
                         vid_dur = float(info.get('duration') or 0)
                         rf = info.get('requested_formats') or ([info] if info.get('url') else [])
-                        if vid_dur > 300 and rf and all(f.get('url') for f in rf):
+                        if vid_dur > 45 and rf and all(f.get('url') for f in rf):
                             v_url = rf[0]['url']
                             input_args = [
                                 "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2",

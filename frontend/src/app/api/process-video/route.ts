@@ -720,7 +720,70 @@ export async function POST(req: Request) {
         }
       }
 
-      // STEP C-0: Peak-Anchored Most-Viral Moment Extraction (Hooks right before YouTube Replay & Viral Spikes!)
+      // STEP C-0a: Direct YouTube Most-Replayed Heatmap Peak Anchoring (true viewer replay spikes!)
+      if (ytHeatmap.length > 0 && sentences.length > 0) {
+        const topHeatPeaks = [...ytHeatmap]
+          .filter((h) => h.start_time >= 6 && h.value >= 0.35)
+          .sort((a, b) => b.value - a.value);
+
+        for (const hp of topHeatPeaks) {
+          const anchorTime = Math.max(4, hp.start_time - 5);
+          // Find sentence closest to anchorTime
+          let startIdx = sentences.findIndex((s) => s.end >= anchorTime);
+          if (startIdx < 0) continue;
+
+          const overlapsExisting = candidateTopics.some(
+            (c) => hp.start_time >= c.startSeconds && hp.start_time <= c.endSeconds
+          );
+          if (overlapsExisting) continue;
+
+          let endIdx = startIdx;
+          let accText = "";
+          let accItems: typeof transcriptItems = [];
+          while (endIdx < sentences.length) {
+            const s = sentences[endIdx];
+            const potDur = s.end - sentences[startIdx].start;
+            accText += (accText ? " " : "") + s.text;
+            accItems = accItems.concat(s.items);
+            endIdx++;
+            if (potDur >= maxTargetSec) break;
+            if (potDur >= minTargetSec && endIdx < sentences.length) {
+              const hasPunct = /[.?!।\n]/.test(s.text.trim());
+              const nextSent = sentences[endIdx];
+              const hasPause = nextSent && nextSent.start - s.end > 0.35;
+              if (hasPunct || hasPause) break;
+            }
+          }
+
+          const startSec = sentences[startIdx].start;
+          const endSec = sentences[endIdx - 1].end;
+          const dur = parseFloat((endSec - startSec).toFixed(2));
+          if (dur < Math.min(18, minTargetSec)) continue;
+
+          const overlapsRange = candidateTopics.some(
+            (c) => Math.max(Math.floor(startSec), c.startSeconds) < Math.min(Math.ceil(endSec), c.endSeconds) - 6
+          );
+          if (overlapsRange) continue;
+
+          const heatScore = Math.min(99, Math.max(78, Math.round(70 + hp.value * 29)));
+          const opener = sentences[startIdx].text.trim();
+          const hookText = opener.length > 8 && opener.length < 80 ? opener : `${opener.substring(0, 55)}...`;
+
+          candidateTopics.push({
+            startSeconds: Math.floor(startSec),
+            endSeconds: Math.ceil(endSec),
+            durationSeconds: Math.round(dur),
+            fullText: accText,
+            hook: hookText,
+            score: heatScore,
+            items: accItems,
+          });
+
+          if (!isAllClips && candidateTopics.length >= requestedCount * 2) break;
+        }
+      }
+
+      // STEP C-0b: Peak-Anchored Most-Viral Moment Extraction (Hooks right before Transcript Viral Spikes!)
       const peakSentenceOrder = sentences
         .map((s, idx) => ({ s, idx }))
         .filter(({ s }) => s.score >= 62 && s.start >= 4)
