@@ -211,17 +211,20 @@ def cut_clip(
                     if audio_lang and audio_lang not in ("default", "original", ""):
                         ydl_format = (
                             f"bestvideo{ydl_height_filter}[ext=mp4]+bestaudio[language={audio_lang}]/"
+                            f"bestvideo{ydl_height_filter}+bestaudio[language={audio_lang}]/"
                             f"bestvideo{ydl_height_filter}[ext=mp4]+bestaudio[language^={audio_lang}]/"
-                            f"bestvideo[height<=480][ext=mp4]+bestaudio[language^={audio_lang}]/"
+                            f"bestvideo{ydl_height_filter}+bestaudio[language^={audio_lang}]/"
+                            f"bestvideo{ydl_height_filter}[ext=mp4]+bestaudio/"
                             f"bestvideo{ydl_height_filter}+bestaudio/"
-                            f"bestvideo[height<=480]+bestaudio/best[height<=720]/best"
+                            f"bestvideo[height<=720]+bestaudio/best[height<=1080]/best"
                         )
                     else:
                         ydl_format = (
                             f"bestvideo{ydl_height_filter}[ext=mp4]+bestaudio[ext=m4a]/"
-                            f"bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/"
+                            f"bestvideo{ydl_height_filter}+bestaudio/"
                             f"bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
-                            f"best[height<=720][ext=mp4]/best[height<=720]/best"
+                            f"bestvideo[height<=720]+bestaudio/"
+                            f"best[height<=1080][ext=mp4]/best[height<=720]/best"
                         )
 
                     # Fast Direct HTTP Range Slicing for long videos (>5 mins) so we NEVER wait to download 2GB!
@@ -376,12 +379,12 @@ def cut_clip(
             video_filter = (
                 f"[0:v]setpts=PTS-STARTPTS,scale={bg_scale}:force_original_aspect_ratio=increase:flags=fast_bilinear,"
                 f"crop={bg_scale},boxblur=4:1,scale={target_w}:{target_h}:flags=fast_bilinear[bg];"
-                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:-2:flags=bilinear[fg];"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:-2:flags=bicubic[fg];"
                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2{trans_filter},format=yuv420p{base_out_pad}"
             )
         else:
             video_filter = (
-                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bilinear,"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop={target_w}:{target_h}{trans_filter},format=yuv420p{base_out_pad}"
             )
 
@@ -403,8 +406,9 @@ def cut_clip(
         afade_out_start = max(1.0, duration - 0.30)
 
         def build_ffmpeg_cmd(use_qsv: bool):
+            qsv_q = "17" if quality_lower in ("4k", "2160p", "uhd") else ("18" if quality_lower in ("1080p", "fhd", "hd1080") else "21")
             v_enc = (
-                ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "20"]
+                ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", qsv_q]
                 if use_qsv
                 else ["-c:v", "libx264", "-preset", "superfast", "-crf", crf_val, "-profile:v", "high", "-level", "4.1"]
             )
