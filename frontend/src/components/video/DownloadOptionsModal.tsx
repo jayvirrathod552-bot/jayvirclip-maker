@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   X,
   Download,
@@ -60,6 +60,14 @@ export function DownloadOptionsModal({
   const [progress, setProgress] = useState<number>(0);
   const [stage, setStage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setQuality(defaultQuality || "1080p");
+      setFitMode(defaultFitMode || "smart_fit");
+      if (clip?.audioLanguage) setSubtitleLang(clip.audioLanguage);
+    }
+  }, [isOpen, defaultQuality, defaultFitMode, clip?.id, clip?.audioLanguage]);
 
   if (!isOpen || !clip) return null;
 
